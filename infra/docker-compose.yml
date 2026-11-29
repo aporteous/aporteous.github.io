@@ -1,0 +1,108 @@
+# Local development stack. Run from repo root with `make dev`.
+# Source is bind-mounted, so API (uvicorn --reload), worker (watchfiles) and web (next dev) hot-reload.
+name: ava
+
+x-python: &python
+  build:
+    context: ..
+    dockerfile: infra/docker/python.Dockerfile
+    target: worker
+  env_file:
+    - path: ../.env
+      required: false
+  environment: &python-env
+    DATABASE_URL: postgresql+psycopg://ava:ava@postgres:5432/ava
+    REDIS_URL: redis://redis:6379/0
+    PROMPTS_DIR: /app/prompts
+  volumes:
+    - ../core:/app/core
+    - ../api:/app/api
+    - ../workers:/app/workers
+    - ../prompts:/app/prompts
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ava
+      POSTGRES_PASSWORD: ava # local dev only
+      POSTGRES_DB: ava
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ava -d ava"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    # AOF persistence so queued jobs survive a Redis restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *python
+    command: ["sh", "-c", "alembic -c api/alembic.ini upgrade head && python -m ava_workers.seed"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *python
+    command: ["uvicorn", "ava_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload",
+              "--reload-dir", "/app/core", "--reload-dir", "/app/api"]
+    ports: ["8000:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  worker:
+    <<: *python
+    command: ["watchfiles", "--filter", "python",
+              "celery -A ava_workers.celery_app worker -Q default,crawl,llm --loglevel=INFO --concurrency=2",
+              "/app/core", "/app/workers"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  web:
+    build:
+      context: ../web
+      dockerfile: ../infra/docker/web.Dockerfile
+      target: dev
+    environment:
+      API_URL: http://api:8000
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports: ["3000:3000"]
+    volumes:
+      - ../web:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      api: { condition: service_healthy }
+
+  flower:
+    profiles: ["tools"]
+    <<: *python
+    command: ["celery", "-A", "ava_workers.celery_app", "flower", "--port=5555"]
+    ports: ["5555:5555"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  redisdata:

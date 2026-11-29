@@ -1,0 +1,22 @@
+[project]
+name = "ava-workers"
+version = "0.1.0"
+description = "Celery workers: crawling (Playwright), agent probing, scoring and reporting"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "ava-core",
+  "celery[redis]>=5.4",
+  "playwright>=1.49",
+  "httpx>=0.27",
+  "flower>=2.0",
+]
+
+[tool.uv.sources]
+ava-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ava_workers"]

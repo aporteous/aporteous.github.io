@@ -1,0 +1,22 @@
+[project]
+name = "ava-api"
+version = "0.1.0"
+description = "Agent Visibility Analyser HTTP API (FastAPI)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "ava-core",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "alembic>=1.14",
+  "celery[redis]>=5.4",
+]
+
+[tool.uv.sources]
+ava-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ava_api"]
