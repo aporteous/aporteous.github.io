@@ -1,0 +1,8 @@
+User-agent: *
+Disallow: /private/
+Disallow: /account/
+
+User-agent: GPTBot
+Disallow: /
+
+Sitemap: __BASE__/sitemap.xml

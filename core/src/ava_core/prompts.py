@@ -1,6 +1,11 @@
 """Versioned prompt templates loaded from /prompts.
 
-File layout: prompts/<stage-or-group>/<name>.v<N>.md
+File layout (either form):
+    prompts/<group>/<name>.v<N>.md   - a pinned version
+    prompts/<name>.md                - the current version of a prompt whose older
+                                       versions are archived as <name>.v<N>.md
+
+The front-matter `version` is authoritative; for `.v<N>.md` files it must match N.
 
 Each file has YAML front-matter followed by a Jinja2 body split into
 `# system` and `# user` sections:
@@ -41,7 +46,8 @@ from ava_core.settings import get_settings
 
 _FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n(.*)\Z", re.DOTALL)
 _SECTION = re.compile(r"^#\s+(system|user)\s*$", re.MULTILINE | re.IGNORECASE)
-_FILENAME = re.compile(r"^(?P<stem>.+)\.v(?P<version>\d+)\.md$")
+_VERSIONED = re.compile(r"^(?P<stem>.+)\.v(?P<version>\d+)\.md$")
+_SKIP = {"readme.md"}
 
 _jinja = Environment(undefined=StrictUndefined, autoescape=False, keep_trailing_newline=False)  # noqa: S701 - prompts are not HTML
 
@@ -57,6 +63,9 @@ class PromptMeta(BaseModel):
     output: Literal["json", "text"] = "text"
     temperature: float | None = None
     max_tokens: int | None = None
+    output_schema: str | None = Field(
+        default=None, description="Pydantic model in ava_core.schemas.llm_outputs it satisfies"
+    )
     tags: list[str] = Field(default_factory=list)
 
 
@@ -118,8 +127,8 @@ def parse_prompt_file(path: Path) -> PromptTemplate:
     if not match:
         raise ValueError(f"{path}: missing YAML front-matter")
     meta = PromptMeta.model_validate(yaml.safe_load(match.group(1)))
-    fn = _FILENAME.match(path.name)
-    if not fn or int(fn.group("version")) != meta.version:
+    fn = _VERSIONED.match(path.name)
+    if fn and int(fn.group("version")) != meta.version:
         raise ValueError(f"{path}: filename must be <name>.v{meta.version}.md")
 
     body = match.group(2)
@@ -140,8 +149,8 @@ class PromptRegistry:
         self.root = root
         self._by_name: dict[str, dict[int, PromptTemplate]] = {}
         for path in sorted(root.rglob("*.md")):
-            if not _FILENAME.match(path.name):
-                continue  # README.md etc.
+            if path.name.lower() in _SKIP:
+                continue
             tpl = parse_prompt_file(path)
             versions = self._by_name.setdefault(tpl.meta.name, {})
             if tpl.meta.version in versions:

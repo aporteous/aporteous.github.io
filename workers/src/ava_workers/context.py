@@ -6,7 +6,7 @@ import uuid
 from typing import Any
 
 from ava_core.db import AgentSpec, Brand, Platform, PropositionProfile, Run
-from ava_core.funnel import FunnelStage
+from ava_core.funnel import CompetitorStatus, FunnelStage
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -127,6 +127,7 @@ def load_context(session: Session, run_id: uuid.UUID) -> RunContext:
         competitors=tuple(
             CompetitorRef(id=c.id, name=c.name, domain=c.domain, aliases=tuple(c.aliases))
             for c in brand.competitors
+            if c.status != CompetitorStatus.REJECTED
         ),
         profile=_profile_dict(profile) if profile else None,
     )

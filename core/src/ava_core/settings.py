@@ -43,9 +43,28 @@ class Settings(BaseSettings):
     )
 
     # Crawling (Playwright)
-    crawl_max_pages: int = 25
+    crawl_max_pages: int = 150
     crawl_timeout_ms: int = 20_000
     crawl_user_agent: str = "AgentVisibilityAnalyser/0.1 (+https://example.com/bot)"
+    crawl_robots_token: str = Field(
+        default="AgentVisibilityAnalyser", description="User-agent token matched against robots.txt"
+    )
+    crawl_concurrency: int = 4
+    crawl_render_js: bool = Field(
+        default=True, description="Render pages in Playwright and store rendered HTML"
+    )
+    crawl_chromium_executable: str | None = Field(
+        default=None, description="Override Chromium binary (when Playwright's own isn't installed)"
+    )
+    crawl_max_crawl_delay_s: float = 5.0
+    crawl_max_sitemap_urls: int = 5_000
+
+    # Ingestion: chunking, embedding, evidence selection
+    chunk_target_tokens: int = 350
+    chunk_max_tokens: int = 500
+    chunk_overlap_tokens: int = 50
+    embed_batch_size: int = 64
+    evidence_char_budget: int = 60_000
 
     # API
     api_cors_origins: list[str] = ["http://localhost:3000"]

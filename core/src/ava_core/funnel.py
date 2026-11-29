@@ -35,3 +35,26 @@ class PlatformKey(StrEnum):
     GEMINI = "gemini"
     AZURE_OPENAI = "azure_openai"
     PERPLEXITY = "perplexity"
+
+
+class CompetitorStatus(StrEnum):
+    SUGGESTED = "suggested"  # proposed by competitor_finder; user confirms/edits/rejects in UI
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"  # kept so it is never re-suggested; excluded from scoring
+
+
+class PageType(StrEnum):
+    HOME = "home"
+    CATEGORY = "category"
+    PRODUCT = "product"
+    PRICING = "pricing"
+    DELIVERY = "delivery"
+    RETURNS = "returns"
+    ABOUT = "about"
+    FAQ = "faq"
+    STORE_LOCATOR = "store_locator"
+    LOYALTY = "loyalty"
+    CONTACT = "contact"
+    LEGAL = "legal"
+    BLOG = "blog"
+    OTHER = "other"

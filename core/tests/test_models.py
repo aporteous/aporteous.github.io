@@ -14,6 +14,8 @@ EXPECTED = {
     "scores",
     "reports",
     "llm_calls",
+    "ingestion_jobs",
+    "page_chunks",
 }
 
 

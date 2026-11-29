@@ -7,7 +7,7 @@ from ava_core.settings import get_settings
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ava_api.routers import brands, health, platforms, runs
+from ava_api.routers import brands, health, ingestions, platforms, runs
 
 
 def create_app() -> FastAPI:
@@ -27,6 +27,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(brands.router, prefix="/v1")
     app.include_router(runs.router, prefix="/v1")
+    app.include_router(ingestions.router, prefix="/v1")
     app.include_router(platforms.router, prefix="/v1")
     return app
 

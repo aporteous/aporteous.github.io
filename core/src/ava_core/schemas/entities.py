@@ -2,39 +2,81 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
-from ava_core.funnel import FUNNEL_ORDER, FunnelStage, RunStatus
+from ava_core.funnel import FUNNEL_ORDER, CompetitorStatus, FunnelStage, RunStatus
+from ava_core.schemas.llm_outputs import PropositionProfileData
 
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+# --- Market ----------------------------------------------------------------
+
+
+class Market(BaseModel):
+    """Target market for crawling and extraction."""
+
+    country: str | None = Field(default=None, examples=["GB"], description="ISO 3166-1 alpha-2")
+    language: str | None = Field(default=None, examples=["en-GB"], description="BCP 47 tag")
+
+    @field_validator("country")
+    @classmethod
+    def _country(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not re.fullmatch(r"[A-Za-z]{2}", v):
+            raise ValueError("country must be an ISO 3166-1 alpha-2 code, e.g. GB")
+        return v.upper()
+
+    @field_validator("language")
+    @classmethod
+    def _language(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", v):
+            raise ValueError("language must be a BCP 47 tag, e.g. en-GB or de")
+        primary, *rest = v.split("-")
+        return "-".join([primary.lower(), *(r.upper() if len(r) == 2 else r for r in rest)])
+
+    @property
+    def accept_language(self) -> str | None:
+        if not self.language:
+            return None
+        primary = self.language.split("-")[0]
+        return f"{self.language},{primary};q=0.9,*;q=0.5"
+
+
 # --- Brand -----------------------------------------------------------------
 
 
 class BrandCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-    slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,119}$")
-    primary_domain: str = Field(min_length=3, max_length=255, examples=["example.com"])
+    root_url: HttpUrl = Field(examples=["https://www.example.com/"])
+    market: Market | None = None
+    name: str | None = Field(
+        default=None, max_length=200, description="Defaults to the site's own name once extracted"
+    )
+    slug: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,119}$")
     description: str | None = None
-    market: str | None = None
-    locale: str = "en-GB"
+    market_description: str | None = Field(default=None, max_length=120)
     aliases: list[str] = Field(default_factory=list)
+    max_pages: int = Field(default=150, ge=1, le=1000)
+    ingest: bool = Field(default=True, description="Start ingestion immediately")
 
 
 class BrandUpdate(BaseModel):
     name: str | None = None
-    primary_domain: str | None = None
+    root_url: HttpUrl | None = None
+    market: Market | None = None
     description: str | None = None
-    market: str | None = None
-    locale: str | None = None
+    market_description: str | None = None
     aliases: list[str] | None = None
 
 
@@ -43,11 +85,39 @@ class BrandRead(ORMModel):
     name: str
     slug: str
     primary_domain: str
+    root_url: str | None
+    country: str | None
+    language: str | None
     description: str | None
-    market: str | None
-    locale: str
+    market_description: str | None
     aliases: list[str]
     created_at: datetime
+
+
+class IngestionJobRead(ORMModel):
+    id: uuid.UUID
+    brand_id: uuid.UUID
+    run_id: uuid.UUID | None
+    status: RunStatus
+    root_url: str
+    max_pages: int
+    config: dict[str, Any]
+    site: dict[str, Any]
+    stats: dict[str, Any]
+    started_at: datetime | None
+    finished_at: datetime | None
+    error: str | None
+    created_at: datetime
+
+
+class IngestionCreate(BaseModel):
+    max_pages: int = Field(default=150, ge=1, le=1000)
+    suggest_competitors: bool = True
+
+
+class BrandCreated(BaseModel):
+    brand: BrandRead
+    ingestion: IngestionJobRead | None
 
 
 # --- Page / Proposition ----------------------------------------------------
@@ -63,34 +133,52 @@ class PageRead(ORMModel):
     crawled_at: datetime | None
 
 
-class PropositionProfileRead(ORMModel):
+class ProfileRead(ORMModel):
+    """The current PropositionProfile; `data` facts each cite their source page URLs."""
+
     id: uuid.UUID
     brand_id: uuid.UUID
     version: int
     is_current: bool
     source: str
-    summary: str
-    category: str | None
-    value_propositions: list[Any]
-    target_segments: list[Any]
-    differentiators: list[Any]
-    proof_points: list[Any]
-    pricing: dict[str, Any]
-    primary_actions: list[Any]
+    schema_version: str | None
+    data: PropositionProfileData
+    citation_report: dict[str, Any]
+    ingestion_job_id: uuid.UUID | None
+    created_at: datetime
 
 
 # --- Competitor / Persona / Intent -----------------------------------------
 
 
 class CompetitorCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=200)
     domain: str | None = None
     aliases: list[str] = Field(default_factory=list)
     notes: str | None = None
 
 
-class CompetitorRead(ORMModel, CompetitorCreate):
+class CompetitorUpdate(BaseModel):
+    """Edit a competitor; set status to confirm or reject a suggestion."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    domain: str | None = None
+    aliases: list[str] | None = None
+    notes: str | None = None
+    status: CompetitorStatus | None = None
+
+
+class CompetitorRead(ORMModel):
     id: uuid.UUID
+    name: str
+    domain: str | None
+    aliases: list[str]
+    notes: str | None
+    status: CompetitorStatus
+    source: str
+    rationale: str | None
+    confidence: float | None
+    evidence: list[Any]
 
 
 class PersonaCreate(BaseModel):

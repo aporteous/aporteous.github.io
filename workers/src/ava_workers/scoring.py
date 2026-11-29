@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from ava_core.funnel import FUNNEL_ORDER, FunnelStage
 from pydantic import BaseModel
 
-SCORING_VERSION = "2026.11.1"
+SCORING_VERSION = "2026.11.2"  # .2: Build adds server_rendered (JS dependence)
 
 # Weight of each stage in the overall score (sum = 1).
 STAGE_WEIGHTS: dict[FunnelStage, float] = {
@@ -26,11 +26,12 @@ STAGE_WEIGHTS: dict[FunnelStage, float] = {
 
 # Build: weights of site-level machine-legibility signals.
 BUILD_SIGNAL_WEIGHTS: dict[str, float] = {
-    "structured_data": 0.25,
+    "structured_data": 0.20,
     "meta_description": 0.10,
-    "single_h1": 0.10,
+    "single_h1": 0.05,
     "substantive_text": 0.15,
-    "ai_crawlers_allowed": 0.25,
+    "server_rendered": 0.15,  # key content present without JS (most AI crawlers don't run JS)
+    "ai_crawlers_allowed": 0.20,
     "llms_txt": 0.05,
     "proposition_completeness": 0.10,
 }

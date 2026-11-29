@@ -1,8 +1,9 @@
 """ORM models for the core entities.
 
 Entities: Brand, Page, PropositionProfile, Competitor, Persona, Intent, Platform,
-AgentSpec, Run, Observation, Score, Report — plus LLMCall, the audit log written
-by `ava_core.llm_client` for every model call.
+AgentSpec, Run, Observation, Score, Report — plus supporting tables: LLMCall (the
+audit log written by `ava_core.llm_client`), IngestionJob (one crawl+extract of a
+brand's site) and PageChunk (embedded text chunks for retrieval).
 
 Any change here needs an Alembic migration in api/migrations/versions.
 """
@@ -17,6 +18,7 @@ from typing import Any
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     Float,
@@ -35,7 +37,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ava_core.db.base import Base, Timestamps, UUIDPk
-from ava_core.funnel import FunnelStage, RunStatus
+from ava_core.funnel import CompetitorStatus, FunnelStage, RunStatus
 
 # Must match the embedding model output (text-embedding-3-small = 1536).
 # Changing it requires a migration that re-creates the vector columns.
@@ -69,9 +71,13 @@ class Brand(UUIDPk, Timestamps, Base):
     name: Mapped[str] = mapped_column(String(200))
     slug: Mapped[str] = mapped_column(String(120), unique=True)
     primary_domain: Mapped[str] = mapped_column(String(255))
+    root_url: Mapped[str | None] = mapped_column(Text, comment="Where ingestion starts")
+    country: Mapped[str | None] = mapped_column(String(2), comment="ISO 3166-1 alpha-2")
+    language: Mapped[str | None] = mapped_column(String(35), comment="BCP 47, e.g. en-GB")
     description: Mapped[str | None] = mapped_column(Text)
-    market: Mapped[str | None] = mapped_column(String(120), comment="e.g. 'UK SME accounting'")
-    locale: Mapped[str] = mapped_column(String(16), server_default="en-GB")
+    market_description: Mapped[str | None] = mapped_column(
+        String(120), comment="Free text, e.g. 'UK SME accounting'"
+    )
     aliases: Mapped[list[Any]] = mapped_column(server_default=sql("'[]'::jsonb"))
 
     pages: Mapped[list[Page]] = relationship(
@@ -110,9 +116,33 @@ class Page(UUIDPk, Timestamps, Base):
 
     brand_id: Mapped[uuid.UUID] = _fk("brands.id")
     last_run_id: Mapped[uuid.UUID | None] = _fk("runs.id", nullable=True, ondelete="SET NULL")
+    ingestion_job_id: Mapped[uuid.UUID | None] = _fk(
+        "ingestion_jobs.id", nullable=True, ondelete="SET NULL"
+    )
     url: Mapped[str] = mapped_column(Text)
     canonical_url: Mapped[str | None] = mapped_column(Text)
     http_status: Mapped[int | None] = mapped_column(Integer)
+    page_type: Mapped[str | None] = mapped_column(
+        String(32), comment="home | category | product | pricing | delivery | returns | ..."
+    )
+    discovered_via: Mapped[str | None] = mapped_column(String(16), comment="seed | link | sitemap")
+    # Raw server HTML (what non-JS crawlers see) vs browser-rendered DOM. Deferred: large.
+    raw_html: Mapped[str | None] = mapped_column(Text, deferred=True)
+    rendered_html: Mapped[str | None] = mapped_column(Text, deferred=True)
+    raw_word_count: Mapped[int | None] = mapped_column(Integer)
+    js_dependent: Mapped[bool | None] = mapped_column(
+        Boolean, comment="Key content only appears after JS rendering"
+    )
+    js_only_signals: Mapped[list[Any]] = mapped_column(
+        server_default=sql("'[]'::jsonb"), comment="Which key signals are JS-only"
+    )
+    meta: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sql("'{}'::jsonb"), comment="meta/OG/twitter tags, hreflang, lang"
+    )
+    schema_entities: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sql("'{}'::jsonb"),
+        comment="schema.org entities of interest by @type (Product, Offer, FAQPage, ...)",
+    )
     title: Mapped[str | None] = mapped_column(Text)
     meta_description: Mapped[str | None] = mapped_column(Text)
     text_content: Mapped[str | None] = mapped_column(Text)
@@ -150,6 +180,9 @@ class PropositionProfile(UUIDPk, Timestamps, Base):
 
     brand_id: Mapped[uuid.UUID] = _fk("brands.id")
     run_id: Mapped[uuid.UUID | None] = _fk("runs.id", nullable=True, ondelete="SET NULL")
+    ingestion_job_id: Mapped[uuid.UUID | None] = _fk(
+        "ingestion_jobs.id", nullable=True, ondelete="SET NULL"
+    )
     version: Mapped[int] = mapped_column(Integer)
     is_current: Mapped[bool] = mapped_column(Boolean, server_default=sql("false"))
     source: Mapped[str] = mapped_column(String(32), server_default="extracted")  # or "human"
@@ -164,6 +197,14 @@ class PropositionProfile(UUIDPk, Timestamps, Base):
         server_default=sql("'[]'::jsonb"), comment="e.g. buy, book demo, get quote"
     )
     source_page_ids: Mapped[list[Any]] = mapped_column(server_default=sql("'[]'::jsonb"))
+    data: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sql("'{}'::jsonb"),
+        comment="Canonical cited profile (PropositionProfileData); columns above are a flat view",
+    )
+    schema_version: Mapped[str | None] = mapped_column(String(16))
+    citation_report: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sql("'{}'::jsonb"), comment="Dropped/unverified citations"
+    )
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
 
     brand: Mapped[Brand] = relationship(back_populates="proposition_profiles")
@@ -171,13 +212,28 @@ class PropositionProfile(UUIDPk, Timestamps, Base):
 
 class Competitor(UUIDPk, Timestamps, Base):
     __tablename__ = "competitors"
-    __table_args__ = (UniqueConstraint("brand_id", "name", name="uq_competitors_brand_id_name"),)
+    __table_args__ = (
+        UniqueConstraint("brand_id", "name", name="uq_competitors_brand_id_name"),
+        CheckConstraint("status IN ('suggested', 'confirmed', 'rejected')", name="status"),
+    )
 
     brand_id: Mapped[uuid.UUID] = _fk("brands.id")
+    ingestion_job_id: Mapped[uuid.UUID | None] = _fk(
+        "ingestion_jobs.id", nullable=True, ondelete="SET NULL"
+    )
     name: Mapped[str] = mapped_column(String(200))
     domain: Mapped[str | None] = mapped_column(String(255))
     aliases: Mapped[list[Any]] = mapped_column(server_default=sql("'[]'::jsonb"))
     notes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        String(16),
+        server_default=CompetitorStatus.CONFIRMED.value,
+        comment="suggested (by competitor_finder, awaiting user) | confirmed | rejected",
+    )
+    source: Mapped[str] = mapped_column(String(32), server_default="user")
+    rationale: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    evidence: Mapped[list[Any]] = mapped_column(server_default=sql("'[]'::jsonb"))
 
     brand: Mapped[Brand] = relationship(back_populates="competitors")
 
@@ -214,6 +270,59 @@ class Intent(UUIDPk, Timestamps, Base):
 
     brand: Mapped[Brand] = relationship(back_populates="intents")
     persona: Mapped[Persona | None] = relationship()
+
+
+class IngestionJob(UUIDPk, Timestamps, Base):
+    """One crawl + extraction of a brand's site (standalone, or as a run's Build stage)."""
+
+    __tablename__ = "ingestion_jobs"
+
+    brand_id: Mapped[uuid.UUID] = _fk("brands.id")
+    run_id: Mapped[uuid.UUID | None] = _fk("runs.id", nullable=True, ondelete="SET NULL")
+    status: Mapped[RunStatus] = mapped_column(
+        run_status_enum, server_default=RunStatus.QUEUED.value, index=True
+    )
+    root_url: Mapped[str] = mapped_column(Text)
+    max_pages: Mapped[int] = mapped_column(Integer, server_default=sql("150"))
+    config: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sql("'{}'::jsonb"), comment="market, suggest_competitors, ..."
+    )
+    site: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sql("'{}'::jsonb"), comment="robots, sitemaps, feeds, llms.txt"
+    )
+    stats: Mapped[dict[str, Any]] = mapped_column(
+        server_default=sql("'{}'::jsonb"), comment="pages by type, js-dependent, chunks, warnings"
+    )
+    task_id: Mapped[str | None] = mapped_column(String(255))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class PageChunk(UUIDPk, Base):
+    """A heading-aware text chunk of a Page, embedded for retrieval (pgvector)."""
+
+    __tablename__ = "page_chunks"
+    __table_args__ = (
+        UniqueConstraint("page_id", "chunk_index", name="uq_page_chunks_page_id_chunk_index"),
+        Index(
+            "ix_page_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    page_id: Mapped[uuid.UUID] = _fk("pages.id")
+    brand_id: Mapped[uuid.UUID] = _fk("brands.id")
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    heading: Mapped[str | None] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text)
+    token_estimate: Mapped[int] = mapped_column(Integer)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
 
 
 # --------------------------------------------------------------------------- agents

@@ -96,8 +96,11 @@ def seed_demo_brand(session: Session) -> None:
         name="Example Coffee Co",
         slug="demo-coffee",
         primary_domain="example.com",
+        root_url="https://example.com/",
+        country="GB",
+        language="en-GB",
         description="Demo brand — replace with a real one.",
-        market="UK specialty coffee subscriptions",
+        market_description="UK specialty coffee subscriptions",
         aliases=["Example Coffee"],
     )
     session.add(brand)

@@ -9,6 +9,9 @@ dependencies = [
   "playwright>=1.49",
   "httpx>=0.27",
   "flower>=2.0",
+  "beautifulsoup4>=4.12",
+  "lxml>=5.3",
+  "protego>=0.3",
 ]
 
 [tool.uv.sources]

@@ -1,3 +1,5 @@
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,11 @@ DUMMY = {
     "action": "buy an anvil",
     "expected_actions": ["buy"],
     "scores": [{"stage": "build", "value": 50}],
+    "root_url": "https://acme.test/",
+    "market": {"country": "GB", "language": "en-GB"},
+    "evidence": [
+        {"url": "https://acme.test/", "page_type": "home", "heading": "Hi", "text": "Anvils."}
+    ],
     "highlights": ["something notable"],
 }
 
@@ -32,7 +39,8 @@ def test_all_prompts_parse_and_render() -> None:
 def test_expected_prompts_exist() -> None:
     names = set(PromptRegistry(get_settings().prompts_dir).names())
     for required in [
-        "build.extract_proposition",
+        "proposition_extractor",
+        "competitor_finder",
         "retrieve.discovery_query",
         "read.describe_brand",
         "shortlist.consideration_set",
@@ -89,3 +97,36 @@ def test_unknown_front_matter_key_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError):
         parse_prompt_file(path)
+
+
+def test_embedded_output_schemas_match_pydantic() -> None:
+    """Prompts that embed a JSON schema must match their pydantic model exactly.
+
+    Regenerate with: uv run python -m ava_core.schemas.export <ModelName>
+    """
+    from ava_core.schemas import llm_outputs
+
+    registry = PromptRegistry(get_settings().prompts_dir)
+    checked = 0
+    for tpl in registry.all():
+        if not tpl.meta.output_schema:
+            continue
+        model = getattr(llm_outputs, tpl.meta.output_schema)
+        block = re.search(r"```json\n(.*?)\n```", tpl.user, re.DOTALL)
+        assert block, f"{tpl.path}: output_schema set but no ```json schema block"
+        assert json.loads(block.group(1)) == model.model_json_schema(), (
+            f"{tpl.path}: schema drifted from {tpl.meta.output_schema}; regenerate it"
+        )
+        checked += 1
+    assert checked >= 2
+
+
+def test_unversioned_prompt_files(tmp_path: Path) -> None:
+    _write(tmp_path, "thing.md", "---\nname: thing\nversion: 2\ndescription: d\n---\n# user\nnew\n")
+    _write(
+        tmp_path, "thing.v1.md", "---\nname: thing\nversion: 1\ndescription: d\n---\n# user\nold\n"
+    )
+    _write(tmp_path, "README.md", "# not a prompt")
+    reg = PromptRegistry(tmp_path)
+    assert reg.get("thing").render().messages[0].content == "new"
+    assert reg.get("thing", 1).render().messages[0].content == "old"

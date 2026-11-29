@@ -14,10 +14,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from ava_core.db import LLMCall, Observation, Run, session_scope
+from ava_core.db import IngestionJob, LLMCall, Observation, Run, session_scope
 from ava_core.funnel import FUNNEL_ORDER, FunnelStage, RunStatus
 from ava_core.log import get_logger
-from ava_core.task_names import QUEUE_CRAWL, QUEUE_DEFAULT, QUEUE_LLM, RUN_PIPELINE
+from ava_core.task_names import INGEST_BRAND, QUEUE_CRAWL, QUEUE_DEFAULT, QUEUE_LLM, RUN_PIPELINE
 from celery import chain
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
@@ -25,6 +25,7 @@ from sqlalchemy.exc import OperationalError
 from ava_workers.aggregate import compute_scores
 from ava_workers.celery_app import app
 from ava_workers.context import load_context
+from ava_workers.ingestion.pipeline import run_ingestion
 from ava_workers.report import build_report
 from ava_workers.stages import STAGES
 
@@ -129,3 +130,18 @@ def mark_failed(request: Any, exc: BaseException, traceback: Any) -> None:
             run.status = RunStatus.FAILED
             run.error = f"{type(exc).__name__}: {exc}"[:4000]
             run.finished_at = datetime.now(UTC)
+
+
+@app.task(name=INGEST_BRAND, soft_time_limit=3600, time_limit=3900)
+def ingest_brand(job_id: str) -> str:
+    """Crawl + extract for a brand (POST /v1/brands, POST /v1/brands/{id}/ingestions)."""
+    jid = uuid.UUID(job_id)
+    with session_scope() as session:
+        job = session.get(IngestionJob, jid)
+        if job is None:
+            raise LookupError(f"ingestion job {job_id} not found")
+        if job.status in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED):
+            log.info("ingest.skip", job_id=job_id, status=job.status)  # redelivered after finishing
+            return job_id
+    outcome = run_ingestion(jid)
+    return outcome.status.value

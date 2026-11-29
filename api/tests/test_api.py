@@ -32,6 +32,10 @@ def test_openapi_lists_core_routes(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     for p in [
         "/v1/brands",
+        "/v1/brands/{brand_id}/profile",
+        "/v1/brands/{brand_id}/ingestions",
+        "/v1/brands/{brand_id}/competitors/{competitor_id}",
+        "/v1/ingestions/{job_id}",
         "/v1/brands/{brand_id}/runs",
         "/v1/runs/{run_id}/scores",
         "/v1/runs/{run_id}/report",
@@ -55,16 +59,19 @@ def test_brand_and_run_flow(client: TestClient, db_engine: Any) -> None:
     slug = f"t-{uuid.uuid4().hex[:8]}"
     try:
         r = client.post(
-            "/v1/brands", json={"name": "Test", "slug": slug, "primary_domain": "test.example"}
+            "/v1/brands",
+            json={
+                "name": "Test",
+                "slug": slug,
+                "root_url": "https://test.example/",
+                "ingest": False,
+            },
         )
         assert r.status_code == 201, r.text
-        brand_id = r.json()["id"]
-        assert (
-            client.post(
-                "/v1/brands", json={"name": "Dup", "slug": slug, "primary_domain": "x.y"}
-            ).status_code
-            == 409
-        )
+        brand_id = r.json()["brand"]["id"]
+        assert r.json()["brand"]["primary_domain"] == "test.example"
+        dup = {"slug": slug, "root_url": "https://x.example/", "ingest": False}
+        assert client.post("/v1/brands", json=dup).status_code == 409
 
         r = client.post(f"/v1/brands/{brand_id}/intents", json={"text": "best widget for me?"})
         assert r.status_code == 201 and r.json()["target_stages"] == [
@@ -81,7 +88,7 @@ def test_brand_and_run_flow(client: TestClient, db_engine: Any) -> None:
 
         assert client.get(f"/v1/runs/{run['id']}").json()["id"] == run["id"]
         assert client.get(f"/v1/runs/{run['id']}/report").status_code == 404
-        assert client.get(f"/v1/brands/{brand_id}/proposition").status_code == 404
+        assert client.get(f"/v1/brands/{brand_id}/profile").status_code == 404
     finally:
         app.dependency_overrides.clear()
         client.delete(f"/v1/brands/{brand_id}")
